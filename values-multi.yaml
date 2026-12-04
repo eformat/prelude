@@ -1,16 +1,16 @@
 ---
 server:
-  clusterPool: prelude-m6wl4,coco-m6wl4,ocp5-m6wl4
+  clusterPool: ocp5-khvm5,prelude-khvm5,coco-khvm5
 
 clusterClaimer:
   pools:
-    - name: prelude-m6wl4
+    - name: prelude-khvm5
       claimNamePrefix: prelude
       claimLimit: 4
       claimMax: 10
-    - name: coco-m6wl4
+    - name: coco-khvm5
       claimNamePrefix: coco
       claimLimit: 4
-    - name: ocp5-m6wl4
+    - name: ocp5-khvm5
       claimNamePrefix: ocp5-
       claimLimit: 4
