@@ -58,19 +58,33 @@ var (
 		Resource: "certificates",
 	}
 	clusterPoolNamespace = "cluster-pools"
-	keycloakRealmImportGVR = schema.GroupVersionResource{
-		Group:    "k8s.keycloak.org",
-		Version:  "v2alpha1",
-		Resource: "keycloakrealmimports",
+	keycloakRealmGVR = schema.GroupVersionResource{
+		Group:    "keycloak.org",
+		Version:  "v1alpha1",
+		Resource: "keycloakrealms",
+	}
+	keycloakClientGVR = schema.GroupVersionResource{
+		Group:    "keycloak.org",
+		Version:  "v1alpha1",
+		Resource: "keycloakclients",
+	}
+	keycloakUserGVR = schema.GroupVersionResource{
+		Group:    "keycloak.org",
+		Version:  "v1alpha1",
+		Resource: "keycloakusers",
 	}
 )
 
-const keycloakRealmTemplate = `apiVersion: k8s.keycloak.org/v2alpha1
-kind: KeycloakRealmImport
+const keycloakRealmTemplate = `apiVersion: keycloak.org/v1alpha1
+kind: KeycloakRealm
 metadata:
   name: $CLUSTER_NAME
+  labels:
+    realm: $CLUSTER_NAME
 spec:
-  keycloakCRName: keycloak
+  instanceSelector:
+    matchLabels:
+      app: sso
   realm:
     id: $CLUSTER_NAME
     realm: $CLUSTER_NAME
@@ -80,66 +94,134 @@ spec:
     loginWithEmailAllowed: true
     duplicateEmailsAllowed: false
     loginTheme: prelude
-    clients:
-      - clientId: ocp-idp
-        enabled: true
-        clientAuthenticatorType: client-secret
-        secret: $CLIENT_SECRET
-        publicClient: false
-        redirectUris:
-          - "*"
-        standardFlowEnabled: true
-        directAccessGrantsEnabled: true
-        serviceAccountsEnabled: true
-        frontchannelLogout: false
-        protocol: openid-connect
     roles:
       realm:
         - name: user
           description: "Default user role"
         - name: admin
           description: "Administrator role"
-    users:
-      - username: prelude
-        enabled: true
-        emailVerified: true
-        email: prelude@demo.redhat.com
-        firstName: Prelude
-        lastName: Demo
-        credentials:
-          - type: password
-            value: $PRELUDE_PASSWORD
-            temporary: false
-        realmRoles:
-          - admin
-      - username: admin
-        enabled: true
-        emailVerified: true
-        email: admin@demo.redhat.com
-        firstName: Admin
-        lastName: Demo
-        credentials:
-          - type: password
-            value: $CHANGEME
-            temporary: false
-        realmRoles:
-          - user
-      - username: service-account-ocp-idp
-        enabled: true
-        serviceAccountClientId: ocp-idp
-        clientRoles:
-          realm-management:
-            - manage-users
-            - view-users
-    groups:
-      - name: admins
-      - name: users
+`
+
+const keycloakClientTemplate = `apiVersion: keycloak.org/v1alpha1
+kind: KeycloakClient
+metadata:
+  name: $CLUSTER_NAME-ocp-idp
+spec:
+  realmSelector:
+    matchLabels:
+      realm: $CLUSTER_NAME
+  client:
+    clientId: ocp-idp
+    secret: $CLIENT_SECRET
+    enabled: true
+    clientAuthenticatorType: client-secret
+    publicClient: false
+    redirectUris:
+      - "*"
+    standardFlowEnabled: true
+    directAccessGrantsEnabled: true
+    serviceAccountsEnabled: true
+    frontchannelLogout: false
+    protocol: openid-connect
+    protocolMappers:
+      - name: username
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-property-mapper
+        config:
+          user.attribute: username
+          claim.name: preferred_username
+          id.token.claim: "true"
+          access.token.claim: "true"
+          userinfo.token.claim: "true"
+          jsonType.label: "String"
+      - name: email
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-property-mapper
+        config:
+          user.attribute: email
+          claim.name: email
+          id.token.claim: "true"
+          access.token.claim: "true"
+          userinfo.token.claim: "true"
+          jsonType.label: "String"
+      - name: full name
+        protocol: openid-connect
+        protocolMapper: oidc-full-name-mapper
+        config:
+          id.token.claim: "true"
+          access.token.claim: "true"
+          userinfo.token.claim: "true"
+      - name: realm roles
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-realm-role-mapper
+        config:
+          claim.name: groups
+          multivalued: "true"
+          id.token.claim: "true"
+          access.token.claim: "true"
+          userinfo.token.claim: "true"
+          jsonType.label: "String"
+  serviceAccountRealmRoles:
+    - manage-users
+    - view-users
+`
+
+const keycloakPreludeUserTemplate = `apiVersion: keycloak.org/v1alpha1
+kind: KeycloakUser
+metadata:
+  name: $CLUSTER_NAME-prelude
+spec:
+  realmSelector:
+    matchLabels:
+      realm: $CLUSTER_NAME
+  user:
+    username: prelude
+    enabled: true
+    emailVerified: true
+    email: prelude@demo.redhat.com
+    firstName: Prelude
+    lastName: Demo
+    credentials:
+      - type: password
+        value: $PRELUDE_PASSWORD
+        temporary: false
+    realmRoles:
+      - admin
+`
+
+const keycloakAdminUserTemplate = `apiVersion: keycloak.org/v1alpha1
+kind: KeycloakUser
+metadata:
+  name: $CLUSTER_NAME-admin
+spec:
+  realmSelector:
+    matchLabels:
+      realm: $CLUSTER_NAME
+  user:
+    username: admin
+    enabled: true
+    emailVerified: true
+    email: admin@demo.redhat.com
+    firstName: Admin
+    lastName: Demo
+    credentials:
+      - type: password
+        value: $CHANGEME
+        temporary: false
+    realmRoles:
+      - user
 `
 
 var consoleGVR = schema.GroupVersionResource{
 	Group:    "config.openshift.io",
 	Version:  "v1",
 	Resource: "consoles",
+}
+
+var oauthGVR = schema.GroupVersionResource{
+	Group:    "config.openshift.io",
+	Version:  "v1",
+	Resource: "oauths",
 }
 
 var keycloakURL string
@@ -363,12 +445,19 @@ func authenticateCluster(ctx context.Context, hubDynClient dynamic.Interface, hu
 		return fmt.Errorf("creating spoke typed client: %w", err)
 	}
 
-	// Step 2: Create KeycloakRealmImport on hub (if SSO enabled)
+	// Step 2: Create KeycloakRealm on hub (if SSO enabled)
 	// Done before stability check so the authentication operator can find the realm
 	if keycloakURL != "" {
-		log.Printf("[%s] Creating KeycloakRealmImport", clusterName)
+		log.Printf("[%s] Creating KeycloakRealm", clusterName)
 		if err := createKeycloakRealm(ctx, hubDynClient, hubClientset, clusterName, keycloakURL, keycloakClientSecret, preludeUserPassword); err != nil {
 			log.Printf("Warning: [%s] SSO realm creation failed: %v", clusterName, err)
+		}
+
+		// Fix the spoke OAuth prelude IDP issuer before the stability check:
+		// RH-SSO serves under /auth, so the provisioned root-less URL 404s and
+		// leaves the authentication ClusterOperator degraded.
+		if err := patchSpokeOAuthIssuer(ctx, spokeDynClient, clusterName, keycloakURL); err != nil {
+			log.Printf("Warning: [%s] OAuth issuer patch failed: %v", clusterName, err)
 		}
 	}
 
@@ -1174,7 +1263,38 @@ func sleepOrDone(ctx context.Context, d time.Duration) {
 	}
 }
 
-// createKeycloakRealm creates or updates a KeycloakRealmImport CR on the hub cluster.
+// applyKeycloakResource creates or updates an unstructured keycloak.org resource
+// (KeycloakRealm, KeycloakClient, or KeycloakUser) in the keycloak namespace.
+func applyKeycloakResource(ctx context.Context, hubDynClient dynamic.Interface, gvr schema.GroupVersionResource, kind, rendered string) error {
+	obj := &unstructured.Unstructured{}
+	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(rendered), 4096)
+	if err := decoder.Decode(obj); err != nil {
+		return fmt.Errorf("parsing %s template: %w", kind, err)
+	}
+	name := obj.GetName()
+
+	existing, err := hubDynClient.Resource(gvr).Namespace("keycloak").Get(ctx, name, metav1.GetOptions{})
+	if k8serrors.IsNotFound(err) {
+		obj.SetNamespace("keycloak")
+		if _, err := hubDynClient.Resource(gvr).Namespace("keycloak").Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("creating %s: %w", kind, err)
+		}
+		log.Printf("SSO: Created %s %s", kind, name)
+	} else if err != nil {
+		return fmt.Errorf("checking %s: %w", kind, err)
+	} else {
+		obj.SetNamespace("keycloak")
+		obj.SetResourceVersion(existing.GetResourceVersion())
+		if _, err := hubDynClient.Resource(gvr).Namespace("keycloak").Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("updating %s: %w", kind, err)
+		}
+		log.Printf("SSO: Updated %s %s", kind, name)
+	}
+	return nil
+}
+
+// createKeycloakRealm creates or updates the KeycloakRealm, KeycloakClient, and
+// KeycloakUser CRs on the hub cluster for the given spoke cluster.
 func createKeycloakRealm(ctx context.Context, hubDynClient dynamic.Interface, hubClientset kubernetes.Interface, clusterName, keycloakURL, clientSecret, preludePassword string) error {
 	// Generate random initial password (overwritten by server at claim time)
 	pwBytes := make([]byte, 16)
@@ -1183,39 +1303,27 @@ func createKeycloakRealm(ctx context.Context, hubDynClient dynamic.Interface, hu
 	}
 	initialPassword := hex.EncodeToString(pwBytes)
 
-	// Substitute template variables
-	rendered := keycloakRealmTemplate
-	rendered = strings.ReplaceAll(rendered, "$CLUSTER_NAME", clusterName)
-	rendered = strings.ReplaceAll(rendered, "$CLIENT_SECRET", clientSecret)
-	rendered = strings.ReplaceAll(rendered, "$PRELUDE_PASSWORD", preludePassword)
-	rendered = strings.ReplaceAll(rendered, "$CHANGEME", initialPassword)
-
-	// Parse YAML into unstructured object
-	obj := &unstructured.Unstructured{}
-	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(rendered), 4096)
-	if err := decoder.Decode(obj); err != nil {
-		return fmt.Errorf("parsing realm template: %w", err)
+	sub := func(tmpl string) string {
+		s := strings.ReplaceAll(tmpl, "$CLUSTER_NAME", clusterName)
+		s = strings.ReplaceAll(s, "$CLIENT_SECRET", clientSecret)
+		s = strings.ReplaceAll(s, "$PRELUDE_PASSWORD", preludePassword)
+		return strings.ReplaceAll(s, "$CHANGEME", initialPassword)
 	}
 
-	// Create or update in keycloak namespace
-	existing, err := hubDynClient.Resource(keycloakRealmImportGVR).Namespace("keycloak").Get(ctx, clusterName, metav1.GetOptions{})
-	if k8serrors.IsNotFound(err) {
-		obj.SetNamespace("keycloak")
-		_, err = hubDynClient.Resource(keycloakRealmImportGVR).Namespace("keycloak").Create(ctx, obj, metav1.CreateOptions{})
-		if err != nil {
-			return fmt.Errorf("creating KeycloakRealmImport: %w", err)
+	resources := []struct {
+		gvr      schema.GroupVersionResource
+		kind     string
+		template string
+	}{
+		{keycloakRealmGVR, "KeycloakRealm", keycloakRealmTemplate},
+		{keycloakClientGVR, "KeycloakClient", keycloakClientTemplate},
+		{keycloakUserGVR, "KeycloakUser", keycloakPreludeUserTemplate},
+		{keycloakUserGVR, "KeycloakUser", keycloakAdminUserTemplate},
+	}
+	for _, r := range resources {
+		if err := applyKeycloakResource(ctx, hubDynClient, r.gvr, r.kind, sub(r.template)); err != nil {
+			return err
 		}
-		log.Printf("SSO: [%s] Created KeycloakRealmImport", clusterName)
-	} else if err != nil {
-		return fmt.Errorf("checking KeycloakRealmImport: %w", err)
-	} else {
-		obj.SetNamespace("keycloak")
-		obj.SetResourceVersion(existing.GetResourceVersion())
-		_, err = hubDynClient.Resource(keycloakRealmImportGVR).Namespace("keycloak").Update(ctx, obj, metav1.UpdateOptions{})
-		if err != nil {
-			return fmt.Errorf("updating KeycloakRealmImport: %w", err)
-		}
-		log.Printf("SSO: [%s] Updated KeycloakRealmImport", clusterName)
 	}
 
 	// Wait for keycloak pod readiness
@@ -1244,9 +1352,54 @@ func waitForKeycloakPod(ctx context.Context, hubClientset kubernetes.Interface) 
 	return fmt.Errorf("keycloak-0 pod not ready after 60s")
 }
 
+// patchSpokeOAuthIssuer patches the spoke cluster's OAuth prelude OpenID identity
+// provider issuer to point at the cluster's Keycloak realm (kcURL includes the
+// rhsso /auth prefix). Idempotent: only updates when the issuer differs.
+func patchSpokeOAuthIssuer(ctx context.Context, spokeDynClient dynamic.Interface, clusterName, kcURL string) error {
+	issuer := fmt.Sprintf("%s/realms/%s", kcURL, clusterName)
+	oauth, err := spokeDynClient.Resource(oauthGVR).Get(ctx, "cluster", metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("getting oauth: %w", err)
+	}
+	idps, found, err := unstructured.NestedSlice(oauth.Object, "spec", "identityProviders")
+	if err != nil || !found {
+		return fmt.Errorf("oauth has no identityProviders")
+	}
+	changed := false
+	for i, idp := range idps {
+		idpMap, ok := idp.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name, _, _ := unstructured.NestedString(idpMap, "name"); name != "prelude" {
+			continue
+		}
+		cur, _, _ := unstructured.NestedString(idpMap, "openID", "issuer")
+		if cur == issuer {
+			continue
+		}
+		if err := unstructured.SetNestedField(idpMap, issuer, "openID", "issuer"); err != nil {
+			return fmt.Errorf("setting issuer: %w", err)
+		}
+		idps[i] = idpMap
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if err := unstructured.SetNestedSlice(oauth.Object, idps, "spec", "identityProviders"); err != nil {
+		return fmt.Errorf("setting identityProviders: %w", err)
+	}
+	if _, err := spokeDynClient.Resource(oauthGVR).Update(ctx, oauth, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("updating oauth: %w", err)
+	}
+	log.Printf("[%s] Patched OAuth prelude issuer to %s", clusterName, issuer)
+	return nil
+}
+
 // patchSpokeConsoleLogout patches the spoke cluster's console to redirect logout to Keycloak.
 func patchSpokeConsoleLogout(ctx context.Context, spokeDynClient dynamic.Interface, clusterName, kcURL string) error {
-	logoutURL := fmt.Sprintf("https://%s/realms/%s/protocol/openid-connect/logout?client_id=ocp-idp", kcURL, clusterName)
+	logoutURL := fmt.Sprintf("%s/realms/%s/protocol/openid-connect/logout?client_id=ocp-idp", kcURL, clusterName)
 	patch := fmt.Sprintf(`{"spec":{"authentication":{"logoutRedirect":"%s"}}}`, logoutURL)
 	_, err := spokeDynClient.Resource(consoleGVR).Patch(ctx, "cluster", types.MergePatchType, []byte(patch), metav1.PatchOptions{})
 	if err != nil {

@@ -401,7 +401,7 @@ The authentication flow:
 
 Keycloak SSO is provisioned on the HUB Cluster. The cluster-authenticator performs the following actions.
 
-On the HUB cluster we create a KeycloakRealmImport using the yaml template and the equivalent cli command.
+On the HUB cluster we create a KeycloakRealm using the yaml template and the equivalent cli command.
 
 Set env vars.
 

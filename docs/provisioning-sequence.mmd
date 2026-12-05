@@ -32,7 +32,7 @@ sequenceDiagram
             GoServer->>Spoke: Generate admin user kubeconfig (CSR flow)
             GoServer->>Hub: Create/update user kubeconfig secret
             GoServer->>Spoke: Create prelude ConfigMap
-            GoServer->>Keycloak: Create KeycloakRealmImport for cluster
+            GoServer->>Keycloak: Create KeycloakRealm for cluster
             GoServer->>Hub: Label ClusterClaim prelude-auth=done
             note right of GoServer: Cluster now eligible<br/>for user assignment
         end
